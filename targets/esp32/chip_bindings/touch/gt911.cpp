@@ -18,6 +18,11 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if GEA_EMBEDDED_TOUCH_TASK_STACK_EXTERNAL
+#include "esp_heap_caps.h"
+#include "freertos/idf_additions.h"
+#include <new>
+#endif
 
 namespace {
 
@@ -77,8 +82,17 @@ bool EspI2cRegisterBus::readRegisters(std::uint16_t reg, std::uint8_t *data, std
 }
 
 TouchController &TouchController::instance() {
+#if GEA_EMBEDDED_TOUCH_TASK_STACK_EXTERNAL
+	static TouchController *controller = [] {
+		void *memory = heap_caps_malloc(sizeof(TouchController), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+		if (!memory) memory = heap_caps_malloc(sizeof(TouchController), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+		return new (memory) TouchController();
+	}();
+	return *controller;
+#else
 	static TouchController controller;
 	return controller;
+#endif
 }
 
 void TouchController::setObserver(Observer observer) { observer_ = observer; }
@@ -194,9 +208,16 @@ esp_err_t TouchController::attachI2cDevice() {
 }
 
 esp_err_t TouchController::startTask() {
+#if GEA_EMBEDDED_TOUCH_TASK_STACK_EXTERNAL
+	const BaseType_t created = xTaskCreatePinnedToCoreWithCaps(
+	    taskEntry, "gt911-touch", static_cast<std::uint32_t>(kTaskStackWords * sizeof(StackType_t)), this, kTaskPriority,
+	    &task_, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+	if (created != pdPASS) task_ = nullptr;
+#else
 	task_ = xTaskCreateStaticPinnedToCore(taskEntry, "gt911-touch",
 	                                      static_cast<std::uint32_t>(sizeof(taskStack_) / sizeof(taskStack_[0])), this,
 	                                      kTaskPriority, taskStack_, &taskControlBlock_, 1);
+#endif
 	if (task_) return ESP_OK;
 	ESP_LOGE(kTag, "Failed to start touch task");
 	return ESP_ERR_NO_MEM;

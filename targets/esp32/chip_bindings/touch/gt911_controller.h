@@ -13,6 +13,18 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+// GEA_EMBEDDED_TOUCH_TASK_STACK_EXTERNAL=1 keeps the controller and its task
+// stack out of internal SRAM, as the FT3168 binding does: the object comes
+// from external RAM and the task is created with a heap stack there (its
+// control block from the internal heap, which FreeRTOS requires). Default
+// off: everything is static, as before. The task waits on a notification and
+// talks I2C; the INT line's ISR is installed without ESP_INTR_FLAG_IRAM, so it
+// never runs with the flash cache disabled and may touch the object. Needs
+// CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY.
+#ifndef GEA_EMBEDDED_TOUCH_TASK_STACK_EXTERNAL
+#define GEA_EMBEDDED_TOUCH_TASK_STACK_EXTERNAL 0
+#endif
+
 namespace gea::platform::esp32::chip_bindings::gt911 {
 
 using TouchSample = gea::chips::gt911::TouchSample;
@@ -72,8 +84,10 @@ private:
 	EspI2cRegisterBus device_;
 	gea::chips::gt911::ControllerCore core_;
 	TaskHandle_t task_ = nullptr;
+#if !GEA_EMBEDDED_TOUCH_TASK_STACK_EXTERNAL
 	StaticTask_t taskControlBlock_ = {};
 	StackType_t taskStack_[kTaskStackWords] = {};
+#endif
 	TouchSample current_ = {};
 	TouchSample latestMove_ = {};
 	std::atomic<bool> latestMoveQueued_{false};
