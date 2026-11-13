@@ -363,6 +363,19 @@ else()
         set(GEA_EMBEDDED_CAPABILITY_AUDIO 1)
     endif()
 endif()
+# A composed board that declares no `chips.audio` has no codec for the app's
+# audio binding to reach. Its sources take the no-audio stub below, whatever
+# the app imports; the capability itself stays as the app analysis found it,
+# because GEA_EMBEDDED_APP_USES_AUDIO is also the app's scheduling policy
+# (blocking render-worker waits, task priorities), and an app with real-time
+# audio of its own wants that policy whether or not the board has a speaker.
+set(GEA_EMBEDDED_BOARD_HAS_CODEC 1)
+if(GEA_CUSTOM_TARGET_ACTIVE AND DEFINED GEA_CUSTOM_TARGET_HAS_AUDIO AND NOT GEA_CUSTOM_TARGET_HAS_AUDIO)
+    set(GEA_EMBEDDED_BOARD_HAS_CODEC 0)
+    if(GEA_EMBEDDED_CAPABILITY_AUDIO)
+        message(STATUS "Custom board declares no audio chip; the app's audio binding uses the no-audio stub")
+    endif()
+endif()
 message(STATUS "Gea app capabilities: network=${GEA_EMBEDDED_CAPABILITY_NETWORK} ble=${GEA_EMBEDDED_CAPABILITY_BLE} audio=${GEA_EMBEDDED_CAPABILITY_AUDIO}")
 
 if(GEA_EMBEDDED_CAPABILITY_BLE)
@@ -572,7 +585,7 @@ if(NOT GEA_APP_CANVAS_ONLY)
     # sound nothing at all. Framework surfaces (HTMLAudioElement, the sound
     # attributes, device control) still reference the AudioSystem backend, so the
     # no-audio build answers them with the shared no-op stub.
-    if(GEA_EMBEDDED_CAPABILITY_AUDIO)
+    if(GEA_EMBEDDED_CAPABILITY_AUDIO AND GEA_EMBEDDED_BOARD_HAS_CODEC)
         list(APPEND GEA_EMBEDDED_TARGET_HOST_SOURCES
             "${GEA_EMBEDDED_ROOT}/targets/esp32/chip_bindings/audio/es8311.cpp"
             "${GEA_HOST}/audio_runtime.cpp"
@@ -589,6 +602,11 @@ if(NOT GEA_APP_CANVAS_ONLY)
             "${GEA_EMBEDDED_ROOT}/targets/esp32/services/audio_runtime_stub.cpp"
         )
         list(APPEND GEA_EMBEDDED_CAPABILITY_COMPILE_DEFINITIONS GEA_EMBEDDED_AUDIO_UNUSED=1)
+        if(GEA_EMBEDDED_CAPABILITY_AUDIO)
+            # No codec on this composed board, but the app is still an audio
+            # app: keep the policy define without the speaker path.
+            list(APPEND GEA_EMBEDDED_CAPABILITY_COMPILE_DEFINITIONS GEA_EMBEDDED_APP_USES_AUDIO=1)
+        endif()
     endif()
     if(GEA_EMBEDDED_CAPABILITY_BLE)
         list(APPEND GEA_EMBEDDED_TARGET_HOST_SOURCES
