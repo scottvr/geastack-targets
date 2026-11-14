@@ -59,6 +59,18 @@ constexpr const char *kTag = GEA_ST7789_LOG_TAG;
 #ifndef GEA_ST7789_M5PM1_POWER
 #define GEA_ST7789_M5PM1_POWER 1
 #endif
+// Wiring choices another board makes with this pipeline (the Waveshare 1.54
+// includes this file; a composed board sets these from its target.cmake):
+// colour element order on the wire, and whether the glass runs inverted (the
+// StickS3 does, as do most ST7789 IPS modules; ILI9341-class glass does not).
+// A board with no backlight GPIO (always-on backlight) or no reset GPIO (reset
+// tied to EN) leaves those GPIO_NUM_NC in board.h; see initBacklight().
+#ifndef GEA_ST7789_RGB_ORDER_BGR
+#define GEA_ST7789_RGB_ORDER_BGR 0
+#endif
+#ifndef GEA_ST7789_INVERT_COLORS
+#define GEA_ST7789_INVERT_COLORS 1
+#endif
 constexpr int kNativeWidth = platform_display::kNativeWidth;    // 135
 constexpr int kNativeHeight = platform_display::kNativeHeight;  // 240
 constexpr int kMaxLogicalWidth = kNativeHeight > kNativeWidth ? kNativeHeight : kNativeWidth;
@@ -106,6 +118,9 @@ constexpr int kStagingBytes = kNativeWidth * kFlushRowsDefault * static_cast<int
 constexpr ledc_channel_t kBacklightLedcChannel = LEDC_CHANNEL_1;
 constexpr ledc_timer_t kBacklightLedcTimer = LEDC_TIMER_1;
 constexpr int kBacklightLedcMaxDuty = 1023;
+// A board whose backlight is hard-wired on routes no PWM line; then
+// brightness is a no-op and no LEDC channel is claimed.
+constexpr bool kHasBacklight = gea::platform::board::display.backlight != GPIO_NUM_NC;
 constexpr int kMaxPresentRects = 16;
 constexpr int kOwnedFrameBufferPixels = kMaxPixels;
 
@@ -260,6 +275,7 @@ public:
 		}
 		bool ok = true;
 		flushStats_.callCount++;
+		flushOdometerCalls_.fetch_add(1, std::memory_order_relaxed);
 		for (int i = 0; i < dirtyCount; ++i) {
 			const auto &rect = dirtyRects[i];
 			if (!flushNativeLogicalRect({rect.x0, rect.y0, rect.x1, rect.y1})) {
@@ -281,6 +297,7 @@ public:
 		if (needsFullPhysicalFlush_) {
 			const std::int64_t started = esp_timer_get_time();
 			flushStats_.callCount++;
+			flushOdometerCalls_.fetch_add(1, std::memory_order_relaxed);
 			ESP_LOGI(kTag, "first physical flush covers full logical frame %dx%d", logicalWidth(), logicalHeight());
 			const bool ok = flushNativeLogicalRect({0, 0, logicalWidth() - 1, logicalHeight() - 1});
 			flushStats_.totalUs += esp_timer_get_time() - started;
@@ -293,6 +310,7 @@ public:
 		const std::int64_t started = esp_timer_get_time();
 		bool ok = true;
 		flushStats_.callCount++;
+		flushOdometerCalls_.fetch_add(1, std::memory_order_relaxed);
 		for (int i = 0; i < count; ++i) {
 			const auto &rect = rects[i];
 			if (!flushNativeLogicalRect({rect.x0, rect.y0, rect.x1, rect.y1})) {
@@ -375,6 +393,7 @@ public:
 		const std::int64_t started = esp_timer_get_time();
 		bool ok = true;
 		flushStats_.callCount++;
+		flushOdometerCalls_.fetch_add(1, std::memory_order_relaxed);
 		for (int i = 0; i < regionCount; ++i) {
 			present::Rect region = clampLogicalRect(regions[i], logicalWidth(), logicalHeight());
 			if (!present::valid(region)) continue;
@@ -457,6 +476,7 @@ public:
 
 		const std::int64_t started = esp_timer_get_time();
 		flushStats_.callCount++;
+		flushOdometerCalls_.fetch_add(1, std::memory_order_relaxed);
 		const std::int64_t rasterStartUs = esp_timer_get_time();
 		if (canIncremental && !needsFullPhysicalFlush_) {
 			drawCircleBatchRaw(previousPresentFrame_.commands[1], clear.color, true);
@@ -591,6 +611,14 @@ public:
 
 	platform_display::DisplayFlushPerfStats flushStats() const { return flushStats_; }
 	void flushStatsReset() { flushStats_ = {}; }
+	// Cumulative, never reset by flushStatsReset: a poller sampling between
+	// frames sees the per-frame counters zeroed, so it watches these go quiet
+	// instead (same contract as the QSPI and headless layers).
+	void flushOdometerRead(std::uint32_t &calls, std::uint64_t &pixels) const
+	{
+		calls = flushOdometerCalls_.load(std::memory_order_relaxed);
+		pixels = flushOdometerPixels_.load(std::memory_order_relaxed);
+	}
 
 	const char *flushStageName() const { return "idle"; }
 	int flushStageChunk() const { return 0; }
@@ -672,6 +700,10 @@ private:
 	bool initBacklight()
 	{
 		if (brightnessInitialized_) return true;
+		if constexpr (!kHasBacklight) {
+			brightnessInitialized_ = true;
+			return true;
+		}
 
 		ledc_timer_config_t timerConfig{};
 		timerConfig.speed_mode = LEDC_LOW_SPEED_MODE;
@@ -705,6 +737,7 @@ private:
 
 	void updateBacklightDuty()
 	{
+		if constexpr (!kHasBacklight) return;
 		const std::uint32_t duty = static_cast<std::uint32_t>((kBacklightLedcMaxDuty * brightness_) / 100);
 		const esp_err_t setErr = ledc_set_duty(LEDC_LOW_SPEED_MODE, kBacklightLedcChannel, duty);
 		const esp_err_t updateErr = ledc_update_duty(LEDC_LOW_SPEED_MODE, kBacklightLedcChannel);
@@ -910,7 +943,7 @@ private:
 
 		esp_lcd_panel_dev_config_t panelConfig = {};
 		panelConfig.reset_gpio_num = gea::platform::board::display.reset;
-		panelConfig.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
+		panelConfig.rgb_ele_order = GEA_ST7789_RGB_ORDER_BGR ? LCD_RGB_ELEMENT_ORDER_BGR : LCD_RGB_ELEMENT_ORDER_RGB;
 		panelConfig.bits_per_pixel = kPanelBitsPerPixel;
 		err = esp_lcd_new_panel_st7789(io_, &panelConfig, &panel_);
 		if (err != ESP_OK) {
@@ -927,8 +960,9 @@ private:
 			ESP_LOGE(kTag, "panel init failed: %s", esp_err_to_name(err));
 			return false;
 		}
-		// The StickS3 glass runs color-inverted (M5GFX: invert = true).
-		esp_lcd_panel_invert_color(panel_, true);
+		// The StickS3 glass runs color-inverted (M5GFX: invert = true); other
+		// glass on this pipeline says so in GEA_ST7789_INVERT_COLORS.
+		esp_lcd_panel_invert_color(panel_, GEA_ST7789_INVERT_COLORS != 0);
 		applyPanelOrientation();
 		err = esp_lcd_panel_disp_on_off(panel_, true);
 		if (err != ESP_OK) {
@@ -1000,6 +1034,7 @@ private:
 		stagingSlot_ = (stagingSlot_ + 1) % stagingDepth_;
 		flushStats_.chunkCount++;
 		flushStats_.pixelCount += pixels;
+		flushOdometerPixels_.fetch_add(static_cast<std::uint64_t>(pixels), std::memory_order_relaxed);
 		xSemaphoreGive(slotReady_);
 	}
 
@@ -1166,6 +1201,8 @@ private:
 	bool backgroundCacheAttempted_ = false;
 	bool backdropCacheAttempted_ = false;
 	platform_display::DisplayFlushPerfStats flushStats_{};
+	std::atomic<std::uint32_t> flushOdometerCalls_{0};
+	std::atomic<std::uint64_t> flushOdometerPixels_{0};
 	present::Frame previousPresentFrame_{};
 	bool previousPresentValid_ = false;
 	bool needsFullPhysicalFlush_ = true;
@@ -1398,6 +1435,7 @@ void Display::flushStatsRead(std::int64_t *total_us, int *call_count, int *pixel
 }
 DisplayFlushPerfStats Display::flushPerfStatsRead() { return gea::platform::esp32_s3_sticks3::display::DisplayBackend::instance().flushStats(); }
 void Display::flushStatsReset() { gea::platform::esp32_s3_sticks3::display::DisplayBackend::instance().flushStatsReset(); }
+void Display::flushOdometerRead(std::uint32_t &calls, std::uint64_t &pixels) { gea::platform::esp32_s3_sticks3::display::DisplayBackend::instance().flushOdometerRead(calls, pixels); }
 const char *Display::flushStageName() { return gea::platform::esp32_s3_sticks3::display::DisplayBackend::instance().flushStageName(); }
 int Display::flushStageChunk() { return gea::platform::esp32_s3_sticks3::display::DisplayBackend::instance().flushStageChunk(); }
 DisplayFlushStageDetail Display::flushStageDetail() { return gea::platform::esp32_s3_sticks3::display::DisplayBackend::instance().flushStageDetail(); }
