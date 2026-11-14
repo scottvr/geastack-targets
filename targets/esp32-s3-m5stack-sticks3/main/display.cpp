@@ -75,7 +75,14 @@ constexpr int kNativeWidth = platform_display::kNativeWidth;    // 135
 constexpr int kNativeHeight = platform_display::kNativeHeight;  // 240
 constexpr int kMaxLogicalWidth = kNativeHeight > kNativeWidth ? kNativeHeight : kNativeWidth;
 constexpr int kMaxPixels = kNativeWidth * kNativeHeight;
-constexpr int kFlushRowsDefault = 64;
+// Rows per staging band. 64 suits the StickS3 (135 px wide, 17 KB a band); a
+// wider panel on a board whose internal RAM is already spoken for by Wi-Fi and
+// the audio runtime can set GEA_ST7789_FLUSH_ROWS lower so a band still fits.
+#ifndef GEA_ST7789_FLUSH_ROWS
+#define GEA_ST7789_FLUSH_ROWS 64
+#endif
+static_assert(GEA_ST7789_FLUSH_ROWS >= 1, "GEA_ST7789_FLUSH_ROWS must be at least 1");
+constexpr int kFlushRowsDefault = GEA_ST7789_FLUSH_ROWS;
 // ST7789V2 SPI panel (M5Stack StickS3): 135x240 on a 240x320 GRAM, SPI mode 0,
 // 8-bit command/parameter, color-inverted, RGB element order. 80 MHz pixel
 // clock — over the ST7789V2's spec'd ~62 MHz write cycle, but overclocking
@@ -892,7 +899,8 @@ private:
 			stagingDepth_ = i + 1;
 		}
 		if (stagingDepth_ == 0) {
-			ESP_LOGE(kTag, "display staging band alloc (%d bytes) failed", kStagingBytes);
+			ESP_LOGE(kTag, "display staging band alloc (%d bytes, %d rows) failed; largest internal DMA block %u (GEA_ST7789_FLUSH_ROWS sets the rows)",
+				kStagingBytes, kFlushRowsDefault, static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
 			return false;
 		}
 		if (stagingDepth_ < kStagingDepth) {
