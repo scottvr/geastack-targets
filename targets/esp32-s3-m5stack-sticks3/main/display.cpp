@@ -29,7 +29,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "freertos/idf_additions.h"
 
 namespace platform_display = gea::platform::display;
 namespace orientation_detail = gea::framework::display::detail;
@@ -981,20 +980,9 @@ private:
 		// Panel push worker on the core opposite the app frame task (core 0);
 		// created after panel init so bring-up commands never interleave with
 		// a queued band.
-		// Internal-RAM stack first; on a board whose internal RAM is spoken for
-		// (Wi-Fi plus an audio runtime), fall back to a PSRAM stack. The task
-		// only queues bands and waits on semaphores, so the slower stack costs
-		// nothing measurable. The task lives as long as the display, so the
-		// WithCaps variant needs no matching delete.
 		if (xTaskCreatePinnedToCore(&DisplayBackend::panelPushTaskEntry, "panel_push", 4096, this, 5, &pushTask_, 1) != pdPASS) {
-			pushTask_ = nullptr;
-			if (xTaskCreatePinnedToCoreWithCaps(&DisplayBackend::panelPushTaskEntry, "panel_push", 4096, this, 5, &pushTask_, 1,
-			                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-				ESP_LOGE(kTag, "failed to start panel push task (internal and PSRAM stacks); largest internal block %u",
-				         static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-				return false;
-			}
-			ESP_LOGW(kTag, "panel push task stack in PSRAM (internal RAM exhausted)");
+			ESP_LOGE(kTag, "failed to start panel push task");
+			return false;
 		}
 		ESP_LOGI(kTag,
 		         "ST7789 SPI panel ready %dx%d host=%d pclk=%dMHz mode=0 cs=%d dc=%d rst=%d bl=%d gap=(%d,%d)",
