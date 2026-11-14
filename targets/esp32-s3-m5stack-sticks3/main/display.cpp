@@ -105,6 +105,9 @@ constexpr int kSpiTransQueueDepth = 8;
 // time riding under the NEXT frame's rasterization instead of gating the
 // frame loop (the panel-side cap is then the wire rate, ~76 Hz).
 constexpr int kStagingDepth = 4;
+// panel_push task stack, plus room for its TCB and allocator headers.
+constexpr std::size_t kPushTaskStackBytes = 4096;
+constexpr std::size_t kPushTaskOverheadBytes = 512;
 constexpr int kGapPortraitPrimaryX = GEA_ST7789_GAP_X;
 constexpr int kGapPortraitPrimaryY = GEA_ST7789_GAP_Y;
 // MADCTL MX+MY flips addressing across the 240x320 GRAM; the 135-column glass
@@ -891,13 +894,27 @@ private:
 		// to as many bands as fit (min 1). Fewer bands just means less
 		// rasterize/DMA overlap (lower peak fps), not a dead display: the right
 		// trade for a diagnostics screen.
+		// The push task's stack (created after panel init) must be internal:
+		// esp_lcd passes command parameters from the caller's stack, and a PSRAM
+		// stack would need an internal DMA bounce copy for every command. So
+		// hold that much internal RAM aside while the ring takes what is left,
+		// keeping at least one band even if the hold has to go.
+		void *pushTaskHold = heap_caps_malloc(kPushTaskStackBytes + kPushTaskOverheadBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 		stagingDepth_ = 0;
 		for (int i = 0; i < kStagingDepth; ++i) {
 			stagingPixels_[i] = static_cast<std::uint16_t *>(
 				heap_caps_malloc(static_cast<std::size_t>(kStagingBytes), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+			if (!stagingPixels_[i] && i == 0 && pushTaskHold) {
+				heap_caps_free(pushTaskHold);
+				pushTaskHold = nullptr;
+				ESP_LOGW(kTag, "released the push-task hold to fit one staging band");
+				stagingPixels_[i] = static_cast<std::uint16_t *>(
+					heap_caps_malloc(static_cast<std::size_t>(kStagingBytes), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+			}
 			if (!stagingPixels_[i]) break;
 			stagingDepth_ = i + 1;
 		}
+		if (pushTaskHold) heap_caps_free(pushTaskHold);
 		if (stagingDepth_ == 0) {
 			ESP_LOGE(kTag, "display staging band alloc (%d bytes, %d rows) failed; largest internal DMA block %u (GEA_ST7789_FLUSH_ROWS sets the rows)",
 				kStagingBytes, kFlushRowsDefault, static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
@@ -980,8 +997,9 @@ private:
 		// Panel push worker on the core opposite the app frame task (core 0);
 		// created after panel init so bring-up commands never interleave with
 		// a queued band.
-		if (xTaskCreatePinnedToCore(&DisplayBackend::panelPushTaskEntry, "panel_push", 4096, this, 5, &pushTask_, 1) != pdPASS) {
-			ESP_LOGE(kTag, "failed to start panel push task");
+		if (xTaskCreatePinnedToCore(&DisplayBackend::panelPushTaskEntry, "panel_push", kPushTaskStackBytes, this, 5, &pushTask_, 1) != pdPASS) {
+			ESP_LOGE(kTag, "failed to start panel push task; largest internal block %u",
+			         static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
 			return false;
 		}
 		ESP_LOGI(kTag,
