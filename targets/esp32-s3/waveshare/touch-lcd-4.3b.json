@@ -46,13 +46,16 @@
       "interface": "i2c",
       "_outputs": "EXIO1 touch reset, EXIO2 backlight (DISP), EXIO3 panel reset, EXIO4 microSD chip-select. initialOutputs 0x1e as on the 7-inch: resets released, backlight on, card deselected. The CH422G has one output-enable bit for IO0-IO7, so every IO line becomes an output and 0x1e drives EXIO0 and EXIO5 low; on the B those are the isolated digital inputs DI0/DI1, which cannot be read while a composed board runs. The isolated outputs OD0/OD1 have no role here.",
       "initialOutputs": 30,
-      "outputs": { "touchReset": 1, "backlight": 2, "displayReset": 3 }
+      "outputs": { "touchReset": 1, "backlight": 2, "displayReset": 3, "cardSelect": 4 }
     },
     "_rtc": "The PCF85063 at 0x51 sets the system clock at boot unless it reports a power loss. Its INT (GPIO6) is not used.",
     "rtc": { "driver": "pcf85063", "interface": "i2c" }
   },
 
-  "_storage": "The microSD slot is on SPI (MOSI GPIO11, SCK GPIO12, MISO GPIO13, CS on EXIO4). Not declared: the base has no expander-held card select yet.",
+  "_storage": "The microSD slot is on SPI with its chip select on the CH422G (EXIO4). The card is alone on the bus, so the select is held low while it is mounted.",
+  "storage": {
+    "microSD": { "interface": "spi", "spiHost": "spi2", "pins": { "mosi": 11, "miso": 13, "sck": 12 } }
+  },
 
   "_controls": "The BOOT button is GPIO0, which the RGB bus uses as data6 (G3) on this board, so there is no launcher button.",
 

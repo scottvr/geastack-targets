@@ -30,8 +30,8 @@ so there is no second console on a header.
   base also writes the open-drain lines their default level (0x0f); the definition gives
   the isolated outputs OD0/OD1 no role.
 - GPIO0 carries G3, so the BOOT button is not a launcher button.
-- The microSD slot is on SPI (MOSI11, SCK12, MISO13, CS on EXIO4), and is
-  not declared: the base has no expander-held card select yet.
+- The microSD slot is on SPI (MOSI11, SCK12, MISO13, CS on EXIO4), held
+  selected while the card is mounted.
 - Power comes from USB-C, a 7–36V DC input terminal, or a CS8501 single-cell lithium
   charger with its own battery header.
 
