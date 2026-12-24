@@ -84,6 +84,37 @@
       }
     }
   },
+  "esp32-s3-waveshare-touch-lcd-4.3b": {
+    "adapter": "esp32-idf",
+    "clockProfile": "s3",
+    "targetPath": "targets/esp32-s3/base",
+    "definition": "targets/esp32-s3/waveshare/touch-lcd-4.3b.json",
+    "flashSize": "16MB",
+    "appPlatform": "esp32",
+    "idfTarget": "esp32s3",
+    "esptoolChip": "esp32s3",
+    "ipcTaskStackSize": "4096",
+    "board": {
+      "label": "Waveshare ESP32-S3 Touch LCD 4.3B",
+      "alias": "waveshare-s3-4.3b",
+      "mcu": "ESP32-S3",
+      "capabilities": {
+        "display": "4.3 inch RGB LCD (800 × 480)",
+        "touch": "GT911",
+        "wireless": [
+          "WiFi",
+          "BLE"
+        ],
+        "storage": [
+          "16 MB flash",
+          "8 MB PSRAM"
+        ],
+        "audio": [],
+        "gps": false,
+        "sensors": []
+      }
+    }
+  },
   "esp32-s3-elecrow-crowpanel-advance-5.0": {
     "adapter": "esp32-idf",
     "clockProfile": "s3",
