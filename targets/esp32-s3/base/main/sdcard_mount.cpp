@@ -21,6 +21,10 @@
 #if defined(GEA_BOARD_MICROSD_SPI) && GEA_BOARD_MICROSD_SPI
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
+#include "esp_private/spi_common_internal.h"
+#if GEA_BOARD_HAS_EXPANDER
+#include "chip_bindings/expanders/io_expander.h"
+#endif
 #endif
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
@@ -42,15 +46,75 @@ bool g_mounted = false;
 sdmmc_card_t *g_card = nullptr;
 
 #if defined(GEA_BOARD_MICROSD_SPI) && GEA_BOARD_MICROSD_SPI
-// A slot wired for SPI (the Elecrow CrowPanel Advance's, whose chip select is
-// hard-wired low). SD_MMC cannot drive it: DAT3 low at CMD0 puts the card in
-// SPI mode, so it must be spoken to as SPI.
+// A slot wired for SPI. Its chip select is a GPIO, a line on the I/O expander
+// (Waveshare's RGB boards), or hard-wired low (Elecrow's CrowPanel Advance).
+// SD_MMC cannot drive the last two: DAT3 low at CMD0 puts the card in SPI mode,
+// so it must be spoken to as SPI.
+//
+// Bus ownership: this mount brings the SPI host up if nobody has, and then frees
+// it again if the card does not mount. A host that was already up belongs to
+// whoever initialised it: the card joins it only as a device with a chip select
+// of its own on the very same lines, and a failed mount leaves it running. On
+// failure an expander select is released too, so nothing is left half-claimed.
+
+// The fields a board.h from a CLI older than the expander select does not have.
+template <typename Config>
+constexpr int spiHostNumber(const Config &config)
+{
+	if constexpr (requires { config.spiHost; }) return config.spiHost;
+	else return 2;
+}
+template <typename Config>
+constexpr int spiMaxFreqKhz(const Config &config)
+{
+	if constexpr (requires { config.maxFreqKhz; }) return config.maxFreqKhz;
+	else return SDMMC_FREQ_DEFAULT;  // 20 MHz
+}
+template <typename Config>
+constexpr int spiExpanderSelect(const Config &config)
+{
+	if constexpr (requires { config.expanderSelect; }) return config.expanderSelect;
+	else return -1;
+}
+
+// The expander's line is held, not toggled per transfer: the card stays selected
+// for as long as it is mounted.
+bool selectCard([[maybe_unused]] bool selected)
+{
+	constexpr int line = spiExpanderSelect(gea::platform::board::storageSpi);
+	if (line < 0) return true;
+#if GEA_BOARD_HAS_EXPANDER
+	return gea::platform::esp32::chip_bindings::expanders::ioExpander().writePin(line, !selected);
+#else
+	return false;
+#endif
+}
+
+// Whether a host someone else initialised can take the card as a second device.
+bool canJoinBus(spi_host_device_t host)
+{
+	constexpr auto &spi = gea::platform::board::storageSpi;
+	if (spi.cs == GPIO_NUM_NC) {
+		ESP_LOGE(kTag, "SPI%d is in use and the card is permanently selected; it needs a host of its own",
+		         static_cast<int>(host) + 1);
+		return false;
+	}
+	const spi_bus_attr_t *attr = spi_bus_get_attr(host);
+	if (!attr || attr->bus_cfg.mosi_io_num != spi.mosi || attr->bus_cfg.miso_io_num != spi.miso ||
+	    attr->bus_cfg.sclk_io_num != spi.sck) {
+		ESP_LOGE(kTag, "SPI%d is in use on other pins than the card's", static_cast<int>(host) + 1);
+		return false;
+	}
+	return true;
+}
+
 bool mountSdCardSpi(const esp_vfs_fat_sdmmc_mount_config_t &mountConfig)
 {
 	constexpr auto &spi = gea::platform::board::storageSpi;
+	constexpr spi_host_device_t hostId = spiHostNumber(spi) == 3 ? SPI3_HOST : SPI2_HOST;
 	sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-	host.slot = SPI2_HOST;
-	host.max_freq_khz = SDMMC_FREQ_DEFAULT;  // 20 MHz; the card shares its lines with other functions
+	host.slot = hostId;
+	host.max_freq_khz = spiMaxFreqKhz(spi);
 
 	spi_bus_config_t bus = {};
 	bus.mosi_io_num = spi.mosi;
@@ -59,22 +123,34 @@ bool mountSdCardSpi(const esp_vfs_fat_sdmmc_mount_config_t &mountConfig)
 	bus.quadwp_io_num = GPIO_NUM_NC;
 	bus.quadhd_io_num = GPIO_NUM_NC;
 	bus.max_transfer_sz = 16 * 1024;
-	esp_err_t err = spi_bus_initialize(static_cast<spi_host_device_t>(host.slot), &bus, SDSPI_DEFAULT_DMA);
-	if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+	esp_err_t err = spi_bus_initialize(hostId, &bus, SDSPI_DEFAULT_DMA);
+	const bool ownsBus = err == ESP_OK;
+	if (err == ESP_ERR_INVALID_STATE) {
+		if (!canJoinBus(hostId)) return false;
+	} else if (err != ESP_OK) {
 		ESP_LOGE(kTag, "SPI bus init failed: %s", esp_err_to_name(err));
 		return false;
 	}
 
-	sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
-	slot.host_id = static_cast<spi_host_device_t>(host.slot);
-	slot.gpio_cs = spi.cs;  // GPIO_NUM_NC when the board ties chip select
+	if (!selectCard(true)) {
+		ESP_LOGE(kTag, "the I/O expander did not select the card");
+		selectCard(false);
+		if (ownsBus) spi_bus_free(hostId);
+		return false;
+	}
 
-	ESP_LOGI(kTag, "mounting /sdcard SPI sck=%d mosi=%d miso=%d cs=%d", static_cast<int>(spi.sck),
-	         static_cast<int>(spi.mosi), static_cast<int>(spi.miso), static_cast<int>(spi.cs));
+	sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+	slot.host_id = hostId;
+	slot.gpio_cs = spi.cs;  // GPIO_NUM_NC when the driver has no select to toggle
+
+	ESP_LOGI(kTag, "mounting /sdcard SPI%d sck=%d mosi=%d miso=%d cs=%d expander=%d %d kHz", static_cast<int>(hostId) + 1,
+	         static_cast<int>(spi.sck), static_cast<int>(spi.mosi), static_cast<int>(spi.miso), static_cast<int>(spi.cs),
+	         spiExpanderSelect(spi), host.max_freq_khz);
 	err = esp_vfs_fat_sdspi_mount("/sdcard", &host, &slot, &mountConfig, &g_card);
 	if (err != ESP_OK) {
 		ESP_LOGE(kTag, "mount /sdcard failed: %s (card inserted + FAT-formatted? DIP switch on SD?)", esp_err_to_name(err));
-		spi_bus_free(static_cast<spi_host_device_t>(host.slot));
+		selectCard(false);
+		if (ownsBus) spi_bus_free(hostId);
 		return false;
 	}
 	ESP_LOGI(kTag, "mounted /sdcard (SPI)");

@@ -45,8 +45,13 @@
       "interface": "i2c",
       "_outputs": "EXIO1 touch reset, EXIO2 backlight, EXIO3 panel reset, EXIO4 microSD chip-select, EXIO5 USB/CAN switch. initialOutputs 0x1e matches the vendor demo's steady state: resets released, backlight on, card deselected, USB selected.",
       "initialOutputs": 30,
-      "outputs": { "touchReset": 1, "backlight": 2, "displayReset": 3 }
+      "outputs": { "touchReset": 1, "backlight": 2, "displayReset": 3, "cardSelect": 4 }
     }
+  },
+
+  "_storage": "The microSD slot is on SPI with its chip select on the CH422G (EXIO4), as in the vendor's 03_SD_Test demo. The card is alone on the bus, so the select is held low while it is mounted. Not yet verified on this board.",
+  "storage": {
+    "microSD": { "interface": "spi", "spiHost": "spi2", "pins": { "mosi": 11, "miso": 13, "sck": 12 } }
   },
 
   "_controls": "The BOOT button is GPIO0, which the RGB bus uses as data6 (G3) on this board, so there is no launcher button.",

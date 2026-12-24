@@ -76,7 +76,8 @@
         ],
         "storage": [
           "16 MB flash",
-          "8 MB PSRAM"
+          "8 MB PSRAM",
+          "microSD"
         ],
         "audio": [],
         "gps": false,
